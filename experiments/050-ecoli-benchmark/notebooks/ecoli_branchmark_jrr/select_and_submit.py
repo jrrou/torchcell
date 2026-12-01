@@ -141,8 +141,9 @@ def main() -> None:
             f"({encoding}, summed after projection, plus chromosome position); CLS + "
             f"gene tokens through {hp['num_layers']} transformer layers (no graph "
             "masks); the deleted gene enters as one deletion mark through the mark "
-            "operator; the record head reads [h_CLS ; z_S]. Run and checkpoint chosen "
-            "on validation Pearson only."
+            "operator; the record head reads [h_CLS ; z_S]. Trained as the yeast 043 "
+            "trainer (fixed epochs, no early stopping); checkpoint at minimum validation "
+            "loss, run chosen on validation Pearson; test never used for any choice."
         ),
         "model_family": "transformer (TorchCell CellModel043)",
         "encoding": f"whole-genome gene tokens: {encoding}; deleted gene as a mark",
@@ -156,11 +157,16 @@ def main() -> None:
             k: hp[k]
             for k in (
                 "encoders", "hidden_dim", "num_heads", "num_layers", "dropout",
-                "token_dropout", "loss", "lr", "weight_decay", "batch_size", "epochs",
-                "patience", "seed",
+                "token_dropout", "loss", "lr", "weight_decay", "warmup_steps",
+                "clip_grad_norm", "batch_size", "epochs", "seed",
             )
         }
-        | {"selected_epoch": info["selected_epoch"], "n_params": info["n_params"]},
+        | {
+            "checkpoint": "minimum validation loss (best_model.pt)",
+            "selected_epoch": info["selected_epoch"],
+            "epochs_run": info["epochs_run"],
+            "n_params": info["n_params"],
+        },
     }
     with open(osp.join(out, "metadata.json"), "w", encoding="utf-8") as h:
         json.dump(metadata, h, indent=2)

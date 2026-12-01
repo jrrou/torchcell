@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH --job-name=jrr-ecoli-train
+#SBATCH --job-name=ecotrain
 #SBATCH --account=bgis-delta-gpu
 #SBATCH --partition=gpuA40x4-interactive
 #SBATCH --gpus=1
@@ -8,7 +8,9 @@
 #SBATCH --time=01:00:00
 #SBATCH --output=logs/%j_%x.out
 #
-# Step 3: train CellModel043 on one split; the checkpoint is chosen on validation.
+# Step 3: train CellModel043 on one split with the yeast 043 settings (fixed 50 epochs,
+# no early stopping; best_model.pt = minimum validation loss). --max-minutes 50 only guards
+# the 1 h job limit: a run it cuts says so in run.json (cut_by_time_guard).
 # The test part is never read here. Run it several times (seeds, hyperparameters),
 # each under its own RUN name; step 4 picks the run with the best validation Pearson.
 #   cd ecoli_branchmark_jrr && SPLIT=seqid30_s0 SEED=0 sbatch 03_train.sbatch

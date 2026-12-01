@@ -1,15 +1,24 @@
 """Train the TorchCell cell model (CellModel043) on one split of the E. coli growth-rate task.
 
+Training matches the yeast 043 trainer
+(``experiments/043-expression-proteome-morphology/scripts/train_043.py`` and
+``conf/train_043_default.yaml``): AdamW, lr 3e-4 with 500 linear warmup steps then
+constant, weight decay 1e-8, gradient clipping at norm 10, batch 16, HL-Gauss loss
+(32 bins over [-4, 4] z, sigma 0.75 bins), a FIXED number of epochs (50) with NO early
+stopping. Validation is evaluated every epoch; ``best_model.pt`` is the checkpoint at the
+minimum validation loss so far (the 043 ``best.pt``) and ``last_model.pt`` the last
+epoch. The 043 registered window (mean over the last 20% of epochs) is recorded too.
+
 The benchmark's training protocol: fit on ``split.train``, choose everything on
 ``split.val``. This script never sees the test part: the prep npz holds only the train
-and validation indices of each split (``prepare_growth_rate.py``). Within a run the
-checkpoint is chosen by validation Pearson (early stopping); across runs
-(hyperparameters, seeds) ``select_and_submit.py`` chooses by validation Pearson too.
-The model itself is described in ``cell_model_growth_rate.py``.
+and validation indices of each split (``prepare_growth_rate.py``). Across runs
+(hyperparameters, seeds) ``select_and_submit.py`` chooses by the validation Pearson of
+each run's ``best_model.pt``. The model itself is described in
+``cell_model_growth_rate.py``.
 
-Writes ``<out>/<split>/<run>/``: ``best_model.pt``, ``run.json`` (hyperparameters, label
-normalization, validation metrics of the chosen checkpoint), ``history.csv`` and
-``predictions_val.csv``.
+Writes ``<out>/<split>/<run>/``: ``best_model.pt``, ``last_model.pt``, ``run.json``
+(hyperparameters, label normalization, validation metrics of ``best_model.pt``, the
+registered-window means), ``history.csv`` and ``predictions_val.csv``.
 
 Usage (from the torchcell repo root):
 
@@ -51,19 +60,23 @@ def main() -> None:
     p.add_argument("--num-layers", type=int, default=4)
     p.add_argument("--dropout", type=float, default=0.1)
     p.add_argument("--token-dropout", type=float, default=0.0)
-    p.add_argument("--loss", choices=("mse", "hlgauss", "pinball"), default="mse")
-    p.add_argument("--lr", type=float, default=1e-4)
-    p.add_argument("--weight-decay", type=float, default=0.01)
-    p.add_argument("--batch-size", type=int, default=64)
-    p.add_argument("--epochs", type=int, default=80)
-    p.add_argument("--patience", type=int, default=15)
+    # optimization: the 043 defaults (OptimConfig, BudgetConfig, conf/loss/hlgauss.yaml)
+    p.add_argument("--loss", choices=("mse", "hlgauss", "pinball"), default="hlgauss")
+    p.add_argument("--lr", type=float, default=3e-4)
+    p.add_argument("--weight-decay", type=float, default=1e-8)
+    p.add_argument("--warmup-steps", type=int, default=500)
+    p.add_argument("--clip-grad-norm", type=float, default=10.0)
+    p.add_argument("--batch-size", type=int, default=16)
+    p.add_argument("--epochs", type=int, default=50)
+    p.add_argument("--window-start-frac", type=float, default=0.8)
     p.add_argument("--query-chunk", type=int, default=None)
     p.add_argument("--no-amp", action="store_true", help="disable bf16 autocast")
     p.add_argument(
         "--max-minutes",
         type=float,
-        default=50.0,
-        help="stop training after this many minutes (fits a 1 h interactive job)",
+        default=None,
+        help="wall-clock guard: stop after this many minutes and record the run as "
+        "cut (043's time budget); None = always run every epoch",
     )
     args = p.parse_args()
     hp = vars(args)
@@ -92,10 +105,34 @@ def main() -> None:
     opt = torch.optim.AdamW(
         model.parameters(), lr=args.lr, weight_decay=args.weight_decay
     )
+
+    def lr_at(step: int) -> float:
+        """043 schedule: linear warmup, then constant (train_043.py ``lr_at``)."""
+        if args.warmup_steps and step < args.warmup_steps:
+            return args.lr * (step + 1) / args.warmup_steps
+        return args.lr
+
+    @torch.no_grad()
+    def val_loss() -> float:
+        """Mean training objective on the validation records (043's val/loss)."""
+        model.eval()
+        total_loss, total_n = 0.0, 0.0
+        for i in range(0, len(val_idx), 128):
+            idx = val_idx[i : i + 128]
+            elem, measured = cm.loss_fn.elementwise(
+                cm.forward(idx).float(), z[idx].to(device)
+            )
+            total_loss += float(elem.sum())
+            total_n += float(measured.sum())
+        return total_loss / max(total_n, 1.0)
+
     rng = np.random.default_rng(args.seed)
-    best = {"val_pearson": -np.inf, "epoch": -1}
+    best = {"val_loss": np.inf, "epoch": -1}
     best_path = osp.join(out_dir, "best_model.pt")
+    last_path = osp.join(out_dir, "last_model.pt")
     history = []
+    cut = False
+    step = 0
     started = time.perf_counter()
     for epoch in range(args.epochs):
         model.train()
@@ -103,38 +140,59 @@ def main() -> None:
         total, count = 0.0, 0
         for i in range(0, len(order), args.batch_size):
             idx = order[i : i + args.batch_size]
+            for group in opt.param_groups:
+                group["lr"] = lr_at(step)
             pred = cm.forward(idx).float()
             elem, measured = cm.loss_fn.elementwise(pred, z[idx].to(device))
             loss = elem.sum() / measured.sum().clamp_min(1)
             opt.zero_grad(set_to_none=True)
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            grad_norm = torch.nn.utils.clip_grad_norm_(
+                model.parameters(), args.clip_grad_norm
+            )
+            if not torch.isfinite(grad_norm):
+                raise FloatingPointError(f"non-finite gradient norm at step {step}")
             opt.step()
+            step += 1
             total += float(loss) * len(idx)
             count += len(idx)
+        vloss = val_loss()
         val = score(y[val_idx], cm.predict(val_idx, mu, sd))
         minutes = (time.perf_counter() - started) / 60
-        row = {"epoch": epoch, "train_loss": total / count, "minutes": minutes}
+        row = {
+            "epoch": epoch,
+            "step": step,
+            "lr": lr_at(step - 1),
+            "train_loss": total / count,
+            "val_loss": vloss,
+            "minutes": minutes,
+        }
         row.update({f"val_{k}": v for k, v in val.items()})
         history.append(row)
         print(
-            f"epoch {epoch:3d} loss {row['train_loss']:.4f} "
+            f"epoch {epoch:3d} loss {row['train_loss']:.4f} val_loss {vloss:.4f} "
             f"val pearson {val['pearson']:.4f} spearman {val['spearman']:.4f} "
             f"r2 {val['r2']:.4f} ({minutes:.1f} min)",
             flush=True,
         )
-        if np.isfinite(val["pearson"]) and val["pearson"] > best["val_pearson"]:
-            best = {"val_pearson": val["pearson"], "epoch": epoch}
+        torch.save(model.state_dict(), last_path)
+        if vloss < best["val_loss"]:  # 043 best.pt: minimum val/loss, no early stopping
+            best = {"val_loss": vloss, "epoch": epoch}
             torch.save(model.state_dict(), best_path)
-        if epoch - best["epoch"] >= args.patience:
-            print(f"early stop: no val improvement for {args.patience} epochs")
+        if args.max_minutes is not None and minutes >= args.max_minutes:
+            print(f"CUT: time guard {args.max_minutes} min reached after epoch {epoch}")
+            cut = True
             break
-        if minutes >= args.max_minutes:
-            print(f"time limit {args.max_minutes} min reached at epoch {epoch}")
-            break
-    pd.DataFrame(history).to_csv(osp.join(out_dir, "history.csv"), index=False)
-    if best["epoch"] < 0:
-        raise RuntimeError("validation Pearson was never finite; no checkpoint saved")
+    hist = pd.DataFrame(history)
+    hist.to_csv(osp.join(out_dir, "history.csv"), index=False)
+
+    # 043 registered window over the planned epochs: mean of the last 20% (epochs
+    # start..end-1); a run cut before the window ends reports only the epochs it reached
+    w_start = int(round(args.window_start_frac * args.epochs))
+    window = hist[hist["epoch"] >= w_start]
+    window_means = {
+        c: float(window[c].mean()) for c in hist.columns if c.startswith("val_")
+    }
 
     model.load_state_dict(torch.load(best_path, map_location=device))
     val_pred = cm.predict(val_idx, mu, sd)
@@ -150,8 +208,17 @@ def main() -> None:
         "label_std": sd,
         "selected_epoch": best["epoch"],
         "epochs_run": len(history),
-        "selection_rule": "checkpoint with the highest validation Pearson",
+        "epochs_planned": args.epochs,
+        "cut_by_time_guard": cut,
+        "steps": step,
+        "selection_rule": "best_model.pt = minimum validation loss (043 best.pt)",
         "val": score(y[val_idx], val_pred),
+        "val_loss": best["val_loss"],
+        "registered_window": {
+            "epochs": [w_start, args.epochs - 1],
+            "epochs_reached": int(len(window)),
+            "means": window_means,
+        },
     }
     pd.DataFrame(
         {
