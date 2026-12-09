@@ -184,7 +184,8 @@ def main() -> None:
             "validation Pearson; test never used for any choice."
         ),
         "model_family": "transformer (TorchCell CellModel043)",
-        "encoding": f"whole-genome gene tokens: {encoding}; deleted genes as marks",
+        # ShortText on the board: at most 120 characters.
+        "encoding": "whole-genome gene tokens (ESM-2 + ProtT5 + CaLM + codon frequency); deletions as marks",
         "code_url": args.code_url,
         "data_scope": "split_only",
         "data_description": (
