@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH --job-name=jrr-ecoli-embed
+#SBATCH --job-name=ecoembed
 #SBATCH --account=bgis-delta-gpu
 #SBATCH --partition=gpuA40x4-interactive
 #SBATCH --gpus=1
@@ -10,8 +10,9 @@
 #
 # Step 1: frozen per-gene embeddings of both E. coli genomes (the model's gene tokens).
 # Writes $EMB_ROOT/<model>/<assembly_set>.npz; a model already embedded is skipped.
-#   cd ecoli_branchmark_jrr && sbatch 01_embed.sbatch     # esm2, prot_t5, codon_frequency
-#   MODELS=calm sbatch 01_embed.sbatch                     # CaLM (CPU, one sequence a call), separate job
+# Embeddings: esm2, prot_t5, codon_frequency
+# To run CaLM: MODELS=calm sbatch 01_embed.sbatch # CaLM (CPU, one sequence a call), separate job
+
 source "$SLURM_SUBMIT_DIR/common.sh"
 MODELS="${MODELS:-esm2 prot_t5 codon_frequency}"
 echo "host $(hostname) job $SLURM_JOB_ID models: $MODELS"

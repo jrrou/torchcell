@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH --job-name=jrr-ecoli-submit
+#SBATCH --job-name=ecosubmit
 #SBATCH --account=bgis-delta-gpu
 #SBATCH --partition=gpuA40x4-interactive
 #SBATCH --gpus=1

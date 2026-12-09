@@ -8,8 +8,9 @@
 #SBATCH --time=01:00:00
 #SBATCH --output=logs/%j_%x.out
 #
-# Step 3: train CellModel043 on one split with the yeast 043 settings (fixed 50 epochs,
-# no early stopping; best_model.pt = minimum validation loss). --max-minutes 50 only guards
+# Step 3: train CellModel043 on one split with the yeast 043 settings (fixed 50 epochs)
+# NOTE: no early stopping; 
+# best_model.pt = minimum validation loss). --max-minutes 50 only guards
 # the 1 h job limit: a run it cuts says so in run.json (cut_by_time_guard).
 # The test part is never read here. Run it several times (seeds, hyperparameters),
 # each under its own RUN name; step 4 picks the run with the best validation Pearson.
